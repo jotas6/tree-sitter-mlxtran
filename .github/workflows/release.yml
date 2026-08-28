@@ -97,7 +97,9 @@ jobs:
         # --only-binary=:all: is the assertion. If the wheel does not match the
         # runner, pip has nothing to fall back to and the step fails here rather
         # than quietly compiling from source and hiding the problem.
-        run: python -m pip install --only-binary=:all: --no-index --find-links wheelhouse tree-sitter-mlxtran
+        run: |
+          python -m pip install --only-binary=:all: \
+            --no-index --find-links wheelhouse tree-sitter-mlxtran
       - name: Import and parse
         shell: bash
         run: |
