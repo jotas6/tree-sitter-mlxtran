@@ -19,3 +19,18 @@ package-dir = { "" = "bindings/python" }
 
 [tool.setuptools.package-data]
 tree_sitter_mlxtran = ["*.pyi", "py.typed"]
+
+# The extension is built against CPython's stable ABI (see setup.py), so one wheel
+# per platform serves every supported Python and a new Python release needs no new
+# wheel. setuptools does not infer the tag from the Extension alone, so it is named
+# here; the two have to agree with `requires-python` above.
+[tool.distutils.bdist_wheel]
+py-limited-api = "cp39"
+
+[tool.cibuildwheel]
+# One abi3 wheel per platform covers every later version, so there is nothing to
+# gain from building each one separately. Selecting cp39 also excludes PyPy, which
+# has no stable ABI to target.
+build = "cp39-*"
+build-frontend = "build"
+test-command = "python -c \"import tree_sitter_mlxtran; assert tree_sitter_mlxtran.language()\""

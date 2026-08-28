@@ -1,0 +1,137 @@
+name: Release
+
+# Separate from CI on purpose: CI proves a change is sound, this produces the
+# artifacts a release is made of. Manual dispatch builds and uploads everything
+# without publishing, so the output can be inspected before a tag exists.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: false
+
+jobs:
+  wheels:
+    name: Wheel (${{matrix.name}})
+    runs-on: ${{matrix.os}}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux x86_64, os: ubuntu-24.04, archs: x86_64}
+          - {name: macos arm64, os: macos-15, archs: arm64}
+          - {name: macos x86_64, os: macos-15-intel, archs: x86_64}
+          - {name: windows AMD64, os: windows-2025, archs: AMD64}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build wheel
+        uses: pypa/cibuildwheel@9c00cb4f6b517705a3794b22395aedc36257242c # v3.2.1
+        env:
+          CIBW_ARCHS: ${{matrix.archs}}
+      - name: Upload wheel
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: wheel-${{matrix.os}}-${{matrix.archs}}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: "3.x"
+      - name: Build sdist
+        run: |
+          python -m pip install --upgrade build
+          python -m build --sdist
+      - name: Upload sdist
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # The point of the exercise. A wheel that needs a compiler on the installing
+  # machine has not solved anything, so each one is installed on a clean runner
+  # with `--only-binary`, which fails rather than falling back to a build.
+  install:
+    name: Install (${{matrix.name}})
+    needs: wheels
+    runs-on: ${{matrix.os}}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux x86_64, os: ubuntu-24.04, artifact: wheel-ubuntu-24.04-x86_64}
+          - {name: macos arm64, os: macos-15, artifact: wheel-macos-15-arm64}
+          - {name: macos x86_64, os: macos-15-intel, artifact: wheel-macos-15-intel-x86_64}
+          - {name: windows AMD64, os: windows-2025, artifact: wheel-windows-2025-AMD64}
+    steps:
+      - name: Download wheel
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: ${{matrix.artifact}}
+          path: wheelhouse
+      - name: Set up Python
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          # Deliberately not the version the wheel was built on: an abi3 wheel
+          # that only works on its build version is not an abi3 wheel.
+          python-version: "3.13"
+      - name: List the wheel under test
+        shell: bash
+        run: ls -l wheelhouse
+      - name: Install from the wheel only
+        shell: bash
+        # --only-binary=:all: is the assertion. If the wheel does not match the
+        # runner, pip has nothing to fall back to and the step fails here rather
+        # than quietly compiling from source and hiding the problem.
+        run: python -m pip install --only-binary=:all: --no-index --find-links wheelhouse tree-sitter-mlxtran
+      - name: Import and parse
+        shell: bash
+        run: |
+          python -m pip install "tree-sitter>=0.22"
+          python - <<'PY'
+          import tree_sitter, tree_sitter_mlxtran
+          language = tree_sitter.Language(tree_sitter_mlxtran.language())
+          tree = tree_sitter.Parser(language).parse(
+              b"<MODEL>\n[LONGITUDINAL]\ninput = {V, Cl}\n"
+          )
+          assert tree.root_node.type == "source_file", tree.root_node.type
+          assert not tree.root_node.has_error, "the grammar did not parse its own example"
+          print("parsed with the packaged grammar:", tree.root_node.type)
+          PY
+
+  # Inert until the maintainer creates the `pypi` environment and configures a
+  # trusted publisher for this repository on the index. Until then this job is
+  # skipped: it never runs on manual dispatch, and on a tag it waits for an
+  # environment that does not exist. Nothing here reads a token, and there is no
+  # secret to create or rotate.
+  publish:
+    name: Publish
+    needs: [wheels, sdist, install]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          path: dist
+          pattern: "{wheel-*,sdist}"
+          merge-multiple: true
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0

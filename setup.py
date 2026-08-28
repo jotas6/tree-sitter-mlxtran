@@ -13,8 +13,12 @@ setup(
             sources=sources,
             include_dirs=["src"],
             extra_compile_args=["-std=c11"],
-            define_macros=[("PY_SSIZE_T_CLEAN", None)],
-            py_limited_api=False,
+            # The binding uses only stable-ABI calls, so it is built against the
+            # limited API and one abi3 wheel per platform serves every supported
+            # Python. 0x03090000 has to match `requires-python` and the
+            # `py-limited-api` tag in pyproject.toml.
+            define_macros=[("PY_SSIZE_T_CLEAN", None), ("Py_LIMITED_API", "0x03090000")],
+            py_limited_api=True,
         )
     ]
 )
